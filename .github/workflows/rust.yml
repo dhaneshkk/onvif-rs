@@ -30,6 +30,8 @@ jobs:
         run: cargo test -p onvif --no-default-features
       - name: Run tests (TLS)
         run: cargo test -p onvif --features tls
+      - name: Run tests (rustls, post-quantum)
+        run: cargo test -p onvif --features rustls
 
   clippy:
     runs-on: ubuntu-latest
@@ -44,6 +46,8 @@ jobs:
         run: cargo clippy --workspace --tests --all-targets -- -D warnings
       - name: Catch common mistakes (TLS)
         run: cargo clippy -p onvif --features tls --tests --all-targets -- -D warnings
+      - name: Catch common mistakes (rustls)
+        run: cargo clippy -p onvif --features rustls --tests --all-targets -- -D warnings
 
   rustfmt:
     runs-on: ubuntu-latest
