@@ -23,7 +23,7 @@ reqwest = { version = "0.13", default-features = false }
 schema = { version = "0.1.0", path = "../schema", default-features = false, features = ["analytics", "deviceio", "devicemgmt", "event", "imaging", "media", "media2", "metadatastream", "ptz", "recording", "replay", "search"] }
 sha1 = "0.11"
 thiserror = "2"
-tokio = { version = "1", default-features = false, features = ["net", "sync", "time"] }
+tokio = { version = "1", default-features = false, features = ["macros", "net", "sync", "time"] }
 tokio-stream = "0.1"
 tracing = "0.1"
 url = "2"
@@ -41,6 +41,6 @@ rcgen = "0.13"
 tokio-native-tls = "0.3"
 futures-util = "0.3"
 structopt = "0.3"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 tracing-subscriber = "0.3"
 b_2 = { path = "../wsdl_rs/b_2" }
