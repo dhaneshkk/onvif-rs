@@ -69,6 +69,11 @@ enum Cmd {
     // Gets the PTZ status for the primary media profile.
     GetStatus,
 
+    /// Gets the imaging status (focus position/move state) and imaging settings for the
+    /// video source of the primary media profile. Focus or zoom changes invalidate a
+    /// ground-plane calibration, so this is what a calibration watchdog polls.
+    GetImagingStatus,
+
     /// Attempts to enable a `vnd.onvif.metadata` RTSP stream with analytics.
     EnableAnalytics,
 
@@ -212,7 +217,9 @@ async fn get_device_information(clients: &Clients) -> Result<(), transport::Erro
 }
 
 async fn get_service_capabilities(clients: &Clients) {
-    match schema::event::get_service_capabilities(&clients.devicemgmt, &Default::default()).await {
+    match schema::devicemgmt::get_service_capabilities(&clients.devicemgmt, &Default::default())
+        .await
+    {
         Ok(capability) => println!("devicemgmt: {:#?}", capability),
         Err(error) => println!("Failed to fetch devicemgmt: {}", error),
     }
@@ -224,37 +231,37 @@ async fn get_service_capabilities(clients: &Clients) {
         }
     }
     if let Some(ref deviceio) = clients.deviceio {
-        match schema::event::get_service_capabilities(deviceio, &Default::default()).await {
+        match schema::deviceio::get_service_capabilities(deviceio, &Default::default()).await {
             Ok(capability) => println!("deviceio: {:#?}", capability),
             Err(error) => println!("Failed to fetch deviceio: {}", error),
         }
     }
     if let Some(ref media) = clients.media {
-        match schema::event::get_service_capabilities(media, &Default::default()).await {
+        match schema::media::get_service_capabilities(media, &Default::default()).await {
             Ok(capability) => println!("media: {:#?}", capability),
             Err(error) => println!("Failed to fetch media: {}", error),
         }
     }
     if let Some(ref media2) = clients.media2 {
-        match schema::event::get_service_capabilities(media2, &Default::default()).await {
+        match schema::media2::get_service_capabilities(media2, &Default::default()).await {
             Ok(capability) => println!("media2: {:#?}", capability),
             Err(error) => println!("Failed to fetch media2: {}", error),
         }
     }
     if let Some(ref imaging) = clients.imaging {
-        match schema::event::get_service_capabilities(imaging, &Default::default()).await {
+        match schema::imaging::get_service_capabilities(imaging, &Default::default()).await {
             Ok(capability) => println!("imaging: {:#?}", capability),
             Err(error) => println!("Failed to fetch imaging: {}", error),
         }
     }
     if let Some(ref ptz) = clients.ptz {
-        match schema::event::get_service_capabilities(ptz, &Default::default()).await {
+        match schema::ptz::get_service_capabilities(ptz, &Default::default()).await {
             Ok(capability) => println!("ptz: {:#?}", capability),
             Err(error) => println!("Failed to fetch ptz: {}", error),
         }
     }
     if let Some(ref analytics) = clients.analytics {
-        match schema::event::get_service_capabilities(analytics, &Default::default()).await {
+        match schema::analytics::get_service_capabilities(analytics, &Default::default()).await {
             Ok(capability) => println!("analytics: {:#?}", capability),
             Err(error) => println!("Failed to fetch analytics: {}", error),
         }
@@ -485,6 +492,54 @@ async fn get_status(clients: &Clients) -> Result<(), transport::Error> {
     Ok(())
 }
 
+async fn get_imaging_status(clients: &Clients) -> Result<(), transport::Error> {
+    let imaging = match clients.imaging.as_ref() {
+        Some(client) => client,
+        None => {
+            return Err(transport::Error::Other(
+                "Client imaging is not available".into(),
+            ))
+        }
+    };
+    let media_client = match clients.media.as_ref() {
+        Some(client) => client,
+        None => {
+            return Err(transport::Error::Other(
+                "Client media is not available".into(),
+            ))
+        }
+    };
+    let profiles = schema::media::get_profiles(media_client, &Default::default())
+        .await?
+        .profiles;
+    let source_token = profiles
+        .first()
+        .and_then(|p| p.video_source_configuration.as_ref())
+        .map(|c| c.source_token.0.clone())
+        .ok_or_else(|| {
+            transport::Error::Other("Primary profile has no video source configuration".into())
+        })?;
+
+    let status = schema::imaging::get_status(
+        imaging,
+        &schema::imaging::GetStatus {
+            video_source_token: schema::onvif::ReferenceToken(source_token.clone()),
+        },
+    )
+    .await?;
+    println!("imaging status: {:#?}", status);
+
+    let settings = schema::imaging::get_imaging_settings(
+        imaging,
+        &schema::imaging::GetImagingSettings {
+            video_source_token: schema::onvif::ReferenceToken(source_token),
+        },
+    )
+    .await?;
+    println!("imaging settings: {:#?}", settings);
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
@@ -504,6 +559,7 @@ async fn main() {
         Cmd::EnableAnalytics => enable_analytics(&clients).await.unwrap(),
         Cmd::GetAnalytics => get_analytics(&clients).await.unwrap(),
         Cmd::GetStatus => get_status(&clients).await.unwrap(),
+        Cmd::GetImagingStatus => get_imaging_status(&clients).await.unwrap(),
         Cmd::GetAll => {
             get_system_date_and_time(&clients).await;
             get_capabilities(&clients).await;
@@ -527,6 +583,9 @@ async fn main() {
             });
             get_status(&clients).await.unwrap_or_else(|error| {
                 println!("Error while fetching status: {:#?}", error);
+            });
+            get_imaging_status(&clients).await.unwrap_or_else(|error| {
+                println!("Error while fetching imaging status: {:#?}", error);
             });
         }
     }
