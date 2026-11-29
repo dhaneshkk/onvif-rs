@@ -55,7 +55,7 @@ impl ClientBuilder {
                 allow_username_token_over_http: false,
                 max_redirections: ClientBuilder::DEFAULT_MAX_REDIRECTIONS,
                 max_response_bytes: ClientBuilder::DEFAULT_MAX_RESPONSE_BYTES,
-                #[cfg(feature = "tls")]
+                #[cfg(any(feature = "tls", feature = "rustls"))]
                 tls: TlsConfig::default(),
             },
         }
@@ -128,7 +128,7 @@ impl ClientBuilder {
     ///
     /// Use this for a site CA or for the camera's own self-signed certificate (pinning). Ignored
     /// if a client is given with [ClientBuilder::http_client].
-    #[cfg(feature = "tls")]
+    #[cfg(any(feature = "tls", feature = "rustls"))]
     pub fn add_root_certificate(mut self, certificate: reqwest::Certificate) -> Self {
         self.config.tls.root_certificates.push(certificate);
         self
@@ -139,7 +139,7 @@ impl ClientBuilder {
     /// Off by default. Turning it on makes HTTPS open to man-in-the-middle attacks, so prefer
     /// [ClientBuilder::add_root_certificate]. Ignored if a client is given with
     /// [ClientBuilder::http_client].
-    #[cfg(feature = "tls")]
+    #[cfg(any(feature = "tls", feature = "rustls"))]
     pub fn danger_accept_invalid_certs(mut self, accept_invalid_certs: bool) -> Self {
         self.config.tls.accept_invalid_certs = accept_invalid_certs;
         self
@@ -151,7 +151,11 @@ impl ClientBuilder {
     /// Off by default. Cameras are often reached by an IP address that is missing from their
     /// certificate; this allows that with a pinned certificate. Ignored if a client is given with
     /// [ClientBuilder::http_client].
-    #[cfg(feature = "tls")]
+    ///
+    /// With the `rustls` feature this needs at least one [ClientBuilder::add_root_certificate]
+    /// (or [ClientBuilder::danger_accept_invalid_certs]), and the added certificates then become
+    /// the only trusted roots: the system roots are not used.
+    #[cfg(any(feature = "tls", feature = "rustls"))]
     pub fn danger_accept_invalid_hostnames(mut self, accept_invalid_hostnames: bool) -> Self {
         self.config.tls.accept_invalid_hostnames = accept_invalid_hostnames;
         self
@@ -176,15 +180,29 @@ impl ClientBuilder {
             let mut builder =
                 ClientBuilder::default_http_client_builder().timeout(self.config.timeout);
 
-            #[cfg(feature = "tls")]
+            #[cfg(any(feature = "tls", feature = "rustls"))]
             {
                 let tls = &self.config.tls;
-                for certificate in &tls.root_certificates {
-                    builder = builder.add_root_certificate(certificate.clone());
+                // rustls only skips hostname checks when the trust store is exactly the given
+                // certificates, so a pinned camera certificate replaces the system roots there.
+                // That is the pinning case this option exists for. Accepting invalid
+                // certificates already skips the hostname check, so rustls needs no flag then.
+                let rustls = cfg!(feature = "rustls");
+                let pinned_only = rustls
+                    && tls.accept_invalid_hostnames
+                    && !tls.accept_invalid_certs
+                    && !tls.root_certificates.is_empty();
+                if pinned_only {
+                    builder = builder.tls_certs_only(tls.root_certificates.iter().cloned());
+                } else {
+                    for certificate in &tls.root_certificates {
+                        builder = builder.add_root_certificate(certificate.clone());
+                    }
                 }
-                builder = builder
-                    .danger_accept_invalid_certs(tls.accept_invalid_certs)
-                    .danger_accept_invalid_hostnames(tls.accept_invalid_hostnames);
+                builder = builder.danger_accept_invalid_certs(tls.accept_invalid_certs);
+                if !(rustls && tls.accept_invalid_certs) {
+                    builder = builder.danger_accept_invalid_hostnames(tls.accept_invalid_hostnames);
+                }
             }
 
             builder.build()?
@@ -204,13 +222,18 @@ impl ClientBuilder {
     }
 
     /// The HTTP client builder this crate starts from: redirects off (they are handled per
-    /// request) and, with the `tls` feature, native TLS that verifies certificates.
+    /// request) and, with the `tls` or `rustls` feature, TLS that verifies certificates (rustls wins
+    /// if both are enabled).
     pub fn default_http_client_builder() -> reqwest::ClientBuilder {
         #[allow(unused_mut)]
         let mut client_builder =
             reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
 
-        #[cfg(feature = "tls")]
+        #[cfg(feature = "rustls")]
+        {
+            client_builder = client_builder.tls_backend_rustls();
+        }
+        #[cfg(all(feature = "tls", not(feature = "rustls")))]
         {
             client_builder = client_builder.use_native_tls();
         }
@@ -231,11 +254,11 @@ struct Config {
     allow_username_token_over_http: bool,
     max_redirections: u32,
     max_response_bytes: usize,
-    #[cfg(feature = "tls")]
+    #[cfg(any(feature = "tls", feature = "rustls"))]
     tls: TlsConfig,
 }
 
-#[cfg(feature = "tls")]
+#[cfg(any(feature = "tls", feature = "rustls"))]
 #[derive(Clone, Default)]
 struct TlsConfig {
     root_certificates: Vec<reqwest::Certificate>,

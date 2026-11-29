@@ -437,7 +437,7 @@ fn http_response(status: &str, headers: &str, body: &str) -> String {
     )
 }
 
-#[cfg(feature = "tls")]
+#[cfg(any(feature = "tls", feature = "rustls"))]
 mod tls {
     use super::*;
     use tokio_native_tls::{native_tls, TlsAcceptor};
@@ -825,4 +825,101 @@ async fn unsubscribe_sends_a_ws_notification_unsubscribe() {
         "{}",
         request
     );
+}
+
+#[cfg(feature = "rustls")]
+mod post_quantum {
+    use super::*;
+    use tokio_rustls::rustls::{
+        self,
+        crypto::aws_lc_rs::{self, kx_group},
+        pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+        NamedGroup,
+    };
+    use tokio_rustls::TlsAcceptor;
+
+    /// A rustls HTTPS server that supports both X25519 and X25519MLKEM768 and reports the group
+    /// each handshake negotiated. It takes the group the client sent a key share for, so the
+    /// result shows which group the client put first.
+    async fn serve(
+        groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+    ) -> (Url, String, tokio::sync::mpsc::Receiver<NamedGroup>) {
+        let rcgen::CertifiedKey { cert, key_pair } =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let certificate_pem = cert.pem();
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: groups,
+            ..aws_lc_rs::default_provider()
+        };
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(certificate_pem.as_bytes()).unwrap()],
+                PrivateKeyDer::from_pem_slice(key_pair.serialize_pem().as_bytes()).unwrap(),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let acceptor = acceptor.clone();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let Ok(mut stream) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    if let Some(group) = stream.get_ref().1.negotiated_key_exchange_group() {
+                        tx.send(group.name()).await.ok();
+                    }
+                    let mut request = Vec::new();
+                    let mut buffer = [0; 4096];
+                    while !String::from_utf8_lossy(&request).contains("</s:Envelope>") {
+                        let read = stream.read(&mut buffer).await.unwrap();
+                        if read == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buffer[..read]);
+                    }
+                    let envelope = r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><Good/></s:Body></s:Envelope>"#;
+                    let response = http_response("200 OK", "", envelope);
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                    stream.shutdown().await.ok();
+                });
+            }
+        });
+
+        let uri = format!("https://localhost:{port}/onvif/device_service")
+            .parse()
+            .unwrap();
+        (uri, certificate_pem, rx)
+    }
+
+    async fn negotiated(groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>) -> NamedGroup {
+        let (uri, pem, mut groups_seen) = serve(groups).await;
+        let client = ClientBuilder::new(&uri)
+            .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap())
+            .build();
+        client.request("<Good/>").await.unwrap();
+        groups_seen.recv().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn prefers_the_hybrid_post_quantum_key_exchange() {
+        // Server lists X25519 first; the client still gets X25519MLKEM768 because that is the
+        // key share it leads with.
+        let group = negotiated(vec![kx_group::X25519, kx_group::X25519MLKEM768]).await;
+        assert_eq!(group, NamedGroup::X25519MLKEM768);
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_x25519_for_classical_only_servers() {
+        let group = negotiated(vec![kx_group::X25519]).await;
+        assert_eq!(group, NamedGroup::X25519);
+    }
 }

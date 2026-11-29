@@ -383,3 +383,17 @@ pub async fn unsubscribe<T: transport::Transport>(
 ) -> Result<wsnt::UnsubscribeResponse, transport::Error> {
     transport::request(transport, request).await
 }
+
+// WS-BaseNotification Renew, sent to the SubscriptionManager endpoint returned
+// in the SubscriptionReference of CreatePullPointSubscriptionResponse.
+// Extends the subscription's TerminationTime. A client that keeps a
+// PullPointSubscription open longer than its InitialTerminationTime must either
+// call Renew before the termination time or rely on PullMessages extending it
+// (which is device-specific); otherwise the device silently drops the
+// subscription.
+pub async fn renew<T: transport::Transport>(
+    transport: &T,
+    request: &wsnt::Renew,
+) -> Result<wsnt::RenewResponse, transport::Error> {
+    transport::request(transport, request).await
+}

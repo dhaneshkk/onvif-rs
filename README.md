@@ -10,6 +10,9 @@ ONVIF-rs is a Rust client library implementation of the ONVIF specification.
 - [x] device discovery on the local network using _WS-discovery_ which is mandatory for all ONVIF devices
 - [x] authentication using _WS-Security UsernameToken_ which is mandatory for all ONVIF devices
 - [x] zero unsafe
+- [x] self-renewing PullPoint event subscriptions (`onvif::event_subscription`)
+- [x] metadata stream parsing (`onvif::metadata`): analytics frames, PTZ status, events
+- [x] HTTPS through `native-tls` (`tls`) or `rustls` with hybrid post-quantum key exchange (`rustls`)
 
 ## Usage
 
@@ -22,10 +25,15 @@ onvif = { git = "https://github.com/lumeohq/onvif-rs" }
 
 ## Security defaults
 
-- **HTTPS certificates are verified** (`tls` feature). To trust a camera's self-signed
+- **HTTPS certificates are verified** (`tls` or `rustls` feature). To trust a camera's self-signed
   certificate, pin it with `ClientBuilder::add_root_certificate`. If the certificate doesn't list
   the camera's IP address, also set `danger_accept_invalid_hostnames(true)`.
   `danger_accept_invalid_certs(true)` turns verification off completely.
+  With `rustls`, `danger_accept_invalid_hostnames(true)` requires a pinned certificate, and the
+  pinned certificates replace the system roots.
+- **Post-quantum key exchange** (`rustls` feature): the client offers X25519MLKEM768 first and
+  falls back to X25519 / P-256 / P-384 for servers that do not support it. If both `tls` and
+  `rustls` are enabled, rustls is used.
 - **UsernameToken auth is not sent over plain HTTP.** Its SHA-1 password digest can be cracked
   offline. `AuthType::Any` uses only Digest over HTTP. For cameras that support nothing else, set
   `allow_username_token_over_http(true)`.
@@ -44,6 +52,9 @@ Debian or Ubuntu, install the development package:
 ```
 sudo apt install pkg-config libssl-dev
 ```
+
+The `rustls` feature needs no system TLS library, but building `aws-lc-rs` needs a C compiler
+and CMake.
 
 ## Examples
 
@@ -71,6 +82,22 @@ To [pull events](onvif/examples/event.rs) from a camera, adjust credentials in e
 
 ```shell script
 cargo run --example event
+```
+
+To keep an event subscription alive indefinitely (renews before expiry, re-subscribes when the
+camera drops it, and reports any gap in coverage), use the
+[supervised example](onvif/examples/event_supervised.rs):
+
+```shell script
+ONVIF_HOST=192.168.0.2 ONVIF_USER=admin ONVIF_PASS=qwerty \
+    cargo run --example event_supervised -- 'tns1:VideoSource//.'
+```
+
+To read a camera's focus status and imaging settings:
+
+```shell script
+cargo run --example camera -- get-imaging-status \
+    --uri=http://192.168.0.2:8000 --username=admin --password=qwerty
 ```
 
 ## Dependencies
